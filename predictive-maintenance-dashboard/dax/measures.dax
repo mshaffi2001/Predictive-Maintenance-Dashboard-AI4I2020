@@ -1,0 +1,66 @@
+// Create each measure separately in Power BI (Report view > Table tools > New measure).
+// Home table in brackets.
+
+// ---------- Page 1: Overview [vw_machine_analysis] ----------
+Total Machines = COUNTROWS(vw_machine_analysis)
+Total Failures = SUM(vw_machine_analysis[machine_failure])
+Failure Rate % = DIVIDE([Total Failures], [Total Machines], 0)
+Avg Tool Wear = AVERAGE(vw_machine_analysis[tool_wear_min])
+
+// ---------- Page 2: Pareto [vw_failure_modes] ----------
+Failures by Mode = SUM(vw_failure_modes[failure_flag])
+
+Cumulative Failure % =
+VAR Cur   = [Failures by Mode]
+VAR Modes = ALLSELECTED(vw_failure_modes[failure_mode])
+RETURN
+DIVIDE(
+    SUMX(FILTER(Modes, [Failures by Mode] >= Cur), [Failures by Mode]),
+    SUMX(Modes, [Failures by Mode])
+)
+
+Pareto 80 Line = 0.8
+
+// ---------- Page 2: SPC (torque, 3-sigma, individual readings) [vw_machine_analysis] ----------
+Torque Value = AVERAGE(vw_machine_analysis[torque_nm])
+
+Mean Torque =
+CALCULATE(AVERAGE(vw_machine_analysis[torque_nm]), ALL(vw_machine_analysis))
+
+UCL Torque =
+CALCULATE(AVERAGE(vw_machine_analysis[torque_nm]) + 3 * STDEV.P(vw_machine_analysis[torque_nm]),
+          ALL(vw_machine_analysis))
+
+LCL Torque =
+CALCULATE(AVERAGE(vw_machine_analysis[torque_nm]) - 3 * STDEV.P(vw_machine_analysis[torque_nm]),
+          ALL(vw_machine_analysis))
+
+Torque OOC Point =
+VAR v = [Torque Value]
+RETURN IF(v > [UCL Torque] || v < [LCL Torque], v, BLANK())
+
+Torque Out of Control =
+COUNTROWS(FILTER(vw_machine_analysis,
+    vw_machine_analysis[torque_nm] > [UCL Torque] ||
+    vw_machine_analysis[torque_nm] < [LCL Torque]))
+
+// ---------- Page 3: FMEA ----------
+// New table (Modeling > New table). Severity and Detection are ASSUMED scores (1-10).
+FMEA Inputs =
+DATATABLE("Failure Mode", STRING, "Severity", INTEGER, "Detection", INTEGER,
+    {{"TWF",6,4},{"HDF",8,5},{"PWF",8,4},{"OSF",9,3},{"RNF",5,9}})
+// Relationship: FMEA Inputs[Failure Mode] (one) -> vw_failure_modes[failure_mode] (many)
+
+// [FMEA Inputs]
+Occurrence Score =
+VAR r = DIVIDE([Failures by Mode], CALCULATE([Total Machines], ALL(vw_machine_analysis)))
+RETURN SWITCH(TRUE(), r >= 0.01, 8, r >= 0.0075, 7, r >= 0.004, 5, r >= 0.001, 3, 1)
+
+RPN =
+SELECTEDVALUE('FMEA Inputs'[Severity]) * [Occurrence Score] * SELECTEDVALUE('FMEA Inputs'[Detection])
+
+Risk Level =
+SWITCH(TRUE(), [RPN] >= 200, "High", [RPN] >= 100, "Medium", "Low")
+
+// Calculated column on vw_machine_analysis (scatter legend)
+Status = IF(vw_machine_analysis[machine_failure] = 1, "Failure", "Healthy")
